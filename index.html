@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="it">
+  <head>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/mind-ar@1.2.5/dist/mindar-image-aframe.prod.js"></script>
+    <script src="./screenshot.js"></script>
+    <style>
+      a-scene { z-index: 10; pointer-events: none; }
+      #notification {
+        position: fixed; width: 100%;
+        top: 50%; left: 50%; transform: translate(-50%, -50%);
+        background-color: rgba(0,0,0,.7); color: #fff;
+        padding: 10px 20px; border-radius: 5px; z-index: 5000; display: none;
+      }
+      .button {
+        -webkit-tap-highlight-color: transparent; -webkit-user-select: none; -webkit-touch-callout: none;
+        outline: none; position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+        width: 70px; height: 70px; background: rgba(128,128,128,.5); color: #fff;
+        border: none; border-radius: 50%; cursor: pointer; z-index: 10; user-select: none;
+        display: flex; align-items: center; justify-content: center; font-size: 24px; transition: background-color .3s;
+      }
+      .button:active { background-color: rgba(200,200,200,.7); }
+      .recording { border: 3px solid red; box-shadow: 0 0 10px red; }
+    </style>
+  </head>
+  <body>
+    <button id="action-button" class="button">●</button>
+    <div id="notification">Screenshot saved!</div>
+
+    <a-scene
+      mindar-image="
+        imageTargetSrc: marker.mind;
+        stabilizationThreshold: 0.05;
+        filterMinCF: 0.25;
+        filterBeta: 150;
+        warmupTolerance: 4;
+        missTolerance: 4;
+        videoSettings: {
+          width: {ideal: 1920}, height: {ideal: 1080},
+          facingMode: 'environment',
+          frameRate: {ideal: 60},
+          advanced: [{ focusMode: 'continuous' }]
+        }"
+      color-space="sRGB"
+      renderer="colorManagement: true, physicallyCorrectLights: true, antialias: true, precision: high"
+      vr-mode-ui="enabled: false"
+      device-orientation-permission-ui="enabled: false">
+
+      <a-assets>
+        <a-asset-item id="avatarModel" src="modello.glb"></a-asset-item>
+      </a-assets>
+
+      <!-- Luci morbide -->
+      <a-entity light="type: hemisphere; intensity: 0.8; color: #ffffff; groundColor: #888888"></a-entity>
+      <a-light type="directional" position="0 -5 0" intensity="0.6"></a-light>
+      <a-light type="ambient" intensity="0.2"></a-light>
+
+      <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
+
+      <!-- 1) L'ancora MindAR (vuota) -->
+      <a-entity id="ar-target" mindar-image-target></a-entity>
+
+      <!-- 2) Wrapper smussato (fratello della target) -->
+      <a-entity
+        id="smooth-wrapper"
+        smooth-anchor-follow="target: #ar-target; lerp: 0.2; slerp: 0.2; deadband: 0.001">
+
+        <a-gltf-model
+          src="#avatarModel"
+          position="0 0.4 0.1"
+          scale="0.008 0.008 0.008"
+          rotation="0 180 0">
+        </a-gltf-model>
+
+      </a-entity>
+
+    </a-scene>
+
+    <!-- Componente: smoothing della posa (compatibile Safari) -->
+    <script>
+      AFRAME.registerComponent('smooth-anchor-follow', {
+        schema: {
+          target:   {type: 'selector'},
+          lerp:     {default: 0.18},
+          slerp:    {default: 0.18},
+          deadband: {default: 0.0008}
+        },
+        init() {
+          const T = (AFRAME.THREE || window.THREE);
+          this.THREE = T;
+          this._tPos = new T.Vector3();
+          this._tQuat = new T.Quaternion();
+          this._tScale = new T.Vector3();
+          this._lastPos = new T.Vector3();
+          this._lastQuat = new T.Quaternion();
+          this._inited = false;
+        },
+        tick() {
+          const T = this.THREE;
+          const targetEl = this.data.target;
+          if (!targetEl) return;
+          const targetObj = targetEl.object3D;
+
+          // Segui visibilità del target
+          this.el.object3D.visible = targetObj.visible;
+          if (!targetObj.visible) return;
+
+          // Posa in world space del target
+          targetObj.updateMatrixWorld();
+          targetObj.matrixWorld.decompose(this._tPos, this._tQuat, this._tScale);
+
+          // Converti in local space della SCENA (parent = scene root)
+          const parent = this.el.sceneEl.object3D;
+          const localPos = this._tPos.clone();
+          parent.worldToLocal(localPos);
+
+          if (!this._inited){
+            this.el.object3D.position.copy(localPos);
+            this.el.object3D.quaternion.copy(this._tQuat);
+            this._lastPos.copy(localPos);
+            this._lastQuat.copy(this._tQuat);
+            this._inited = true;
+            return;
+          }
+
+          // Posizione: deadband + lerp
+          if (this._lastPos.distanceTo(localPos) >= this.data.deadband){
+            this.el.object3D.position.lerp(localPos, this.data.lerp);
+            this._lastPos.copy(localPos);
+          }
+
+          // Rotazione smussata
+          const q = this.el.object3D.quaternion;
+          if (typeof q.slerpQuaternions === 'function') {
+            q.slerpQuaternions(q, this._tQuat, this.data.slerp);
+          } else if (typeof q.slerp === 'function') {
+            q.slerp(this._tQuat, this.data.slerp);
+          } else {
+            q.x += (this._tQuat.x - q.x) * this.data.slerp;
+            q.y += (this._tQuat.y - q.y) * this.data.slerp;
+            q.z += (this._tQuat.z - q.z) * this.data.slerp;
+            q.w += (this._tQuat.w - q.w) * this.data.slerp;
+            q.normalize();
+          }
+
+          this._lastQuat.copy(this._tQuat);
+        }
+      });
+
+      // HiDPI sul renderer quando pronto
+      document.querySelector('a-scene').addEventListener('loaded', () => {
+        const r = AFRAME.scenes[0] && AFRAME.scenes[0].renderer;
+        if (r) r.setPixelRatio(window.devicePixelRatio || 1);
+      });
+    </script>
+  </body>
+</html>
